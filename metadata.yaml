@@ -6,7 +6,7 @@ desc: >-
   被 @/私聊时沿用闲谈规则，默认 20 字左右、最多 30 字，正常提问优先回复，
   骚扰或无意义请求可以 keep_silent；明确任务才完整展开。
   只有工具真实存在时才提示 keep_silent 或表情包。只做生成前提示，不修改已生成回复。
-version: 0.6.1
+version: 0.6.2
 author: AcceleratorYue
 repo: https://github.com/AcceleratorYue/astrbot_plugin_reply_budget
 social_link: https://github.com/AcceleratorYue

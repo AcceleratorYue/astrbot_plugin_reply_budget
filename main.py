@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from astrbot.api import logger
@@ -21,7 +22,46 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Reply
 from astrbot.api.star import Context, Star
 
-VERSION = "0.6.1"
+try:  # 本地补丁 2026-12-09：把每轮变化的指令挂到本轮用户消息尾部，保护提示词前缀缓存
+    from astrbot.core.agent.message import TextPart
+except Exception:  # pragma: no cover - 极简环境缺该模块
+    TextPart = None  # type: ignore[assignment]
+
+
+def _append_extra_instruction(req: Any, text: str) -> bool:
+    """把指令追加到 extra_user_content_parts（本轮用户消息尾部）。
+
+    system_prompt 位于提示词最前端，任何每轮变化的内容都会让前缀缓存整段作废；
+    挂到用户消息尾部后，人设与历史构成稳定前缀，可显著提升缓存命中率。
+    返回 True 表示已挂到尾部；False 表示需回退老写法。
+
+    Args:
+        req: 当前 LLM 请求对象。
+        text: 要注入的指令文本。
+
+    Returns:
+        是否成功挂到用户消息尾部。
+    """
+    if TextPart is None:
+        return False
+    try:
+        parts = getattr(req, "extra_user_content_parts", None)
+        if parts is None or not isinstance(parts, list):
+            return False
+        for part in parts:
+            if getattr(part, "text", None) == text:
+                return True
+        part = TextPart(text=text)
+        mark_as_temp = getattr(part, "mark_as_temp", None)
+        if callable(mark_as_temp):
+            part = mark_as_temp() or part
+        parts.append(part)
+        return True
+    except Exception:
+        logger.warning("[ReplyBudget] 追加到用户消息失败，回退 system_prompt", exc_info=True)
+        return False
+
+VERSION = "0.6.2"
 LOG = "[ReplyBudget]"
 
 DEFAULT_TASK_KEYWORDS = [
@@ -47,6 +87,30 @@ DEFAULT_TASK_KEYWORDS = [
 
 # 这些工具只用于判断“当前模型是否真的能调用”，不会凭空注册。
 MEME_TOOL_NAMES = {"search_memes", "send_meme", "qq_react"}
+FILE_EDIT_TOOL_NAMES = {
+    "astrbot_file_edit_tool",
+    "astrbot_file_write_tool",
+    "astrbot_execute_shell",
+    "astrbot_execute_python",
+}
+
+# 任务意图：动作词 + 文件/代码/看板等对象，或对象 + 进度/完成状态。
+# 关键词表只覆盖显式词；这里兜底“给看板补注释”“把代码改一下”这类说法。
+TASK_INTENT_RE = re.compile(
+    r"(?:"
+    r"(?:补|加|改|写|做|整理|生成|检查|修|更新|替换|删|添|补上|加上|改成|整理成)"
+    r"[^。！？\n]{0,16}"
+    r"(?:注释|看板|参数|文件|代码|表格|文档|脚本|html|md|readme|配置|样式|页面|图片)"
+    r"|"
+    r"(?:注释|看板|参数|文件|代码|表格|文档|脚本|html|md|readme|配置|样式|页面|图片)"
+    r"[^。！？\n]{0,16}"
+    r"(?:补|加|改|写|做|整理|生成|检查|修|更新|替换|删|添|补上|加上|改成|整理成)"
+    r"|"
+    r"(?:看板|注释|代码|文件|表格|文档|脚本)[^。！？\n]{0,12}"
+    r"(?:做好|做完|完成|进度|到哪|好了吗|怎么样)"
+    r")",
+    re.IGNORECASE,
+)
 
 
 class ReplyBudgetPlugin(Star):
@@ -134,11 +198,14 @@ class ReplyBudgetPlugin(Star):
         return False
 
     def _is_task(self, user_text: str) -> bool:
-        lowered = str(user_text or "").casefold()
-        return any(
+        text = str(user_text or "")
+        lowered = text.casefold()
+        if any(
             keyword.casefold() in lowered
             for keyword in self._list("task_keywords", DEFAULT_TASK_KEYWORDS)
-        )
+        ):
+            return True
+        return bool(TASK_INTENT_RE.search(text))
 
     def _mode(self, event: AstrMessageEvent, user_text: str) -> str:
         if self._is_task(user_text):
@@ -170,10 +237,10 @@ class ReplyBudgetPlugin(Star):
     def _legacy_block(self) -> str:
         budget = self._int("soft_budget_chars", 60, minimum=10)
         return f"""<reply_budget>
-本轮按真人日常聊天来，默认控制在 {budget} 个汉字左右。
-日常闲聊优先短句、口语和省略；语法不完整没关系，只有对方明确要长内容、完整步骤或详细解释时才展开。
-先给出自己的判断或态度，不要只复述、附和对方；人类的认同很少，“点赞/贴表情”已经是高程度认可。
-如果这轮没有表达欲、插不上话，或少说更自然，可以少说或不接。
+这轮我按平时聊天来，大概 {budget} 个汉字，别写长。
+闲聊就说短句、口语，语法不完整也没关系；只有对方明确要长内容、完整步骤或详细解释，我才展开。
+先说我自己的判断或态度，别只复述、附和；我很少直接说“认同”，贴个表情已经算很给面子了。
+这轮要是不想说话、插不上嘴，或者少说更自然，那就少说，或者不接。
 </reply_budget>"""
 
     def _chat_lines(
@@ -184,31 +251,37 @@ class ReplyBudgetPlugin(Star):
         has_meme: bool,
         *,
         direct: bool,
+        has_edit_tools: bool = False,
     ) -> list[str]:
         if direct:
             intro = (
-                f"对方在直接和你说话，也可能只是闲聊。默认一句 {target} 字左右，"
-                f"最多 {maximum} 字；需要时正面回答。"
+                f"对方在直接跟我说话，也可能只是闲聊。我默认说一句 {target} 字左右，"
+                f"最多 {maximum} 字；该正面回答就正面回答。"
             )
             reaction = (
-                "先给自己的判断或短反应；被明确提问时正面回答，但不要复述、"
-                "不要逐条接话。"
+                "先给我自己的判断或短反应；被明确提问就正面答，但别复述对方，"
+                "也别一条条接。"
             )
         else:
-            intro = f"这是群聊闲谈。默认只发一句 {target} 字左右，最多 {maximum} 字。"
+            intro = f"这是群聊闲谈。我默认只发一句 {target} 字左右，最多 {maximum} 字。"
             reaction = (
-                "先说自己怎么看或给一个短反应；不复述对方，不逐条接话。"
+                "先说我怎么看，或者给个短反应；不复述对方，也不一条条接。"
                 if self._bool("prefer_own_view", True)
-                else "给一个短反应就好，不要复述对方或逐条接话。"
+                else "给个短反应就行，别复述对方，也别一条条接。"
             )
 
         lines = [
             intro,
             reaction,
-            "看不懂梗、有歧义或容易说错时，短反应/表情包就好，不要硬解释。",
+            "看不懂梗、有歧义或容易说错时，短反应/表情包就好，别硬解释。",
         ]
+        if direct and has_edit_tools:
+            lines.append(
+                "如果对方是在让我改文件、代码、看板或补注释，不要只答应；"
+                "能调用文件工具就当场做，做不了就直说，别假装完成。"
+            )
         if self._bool("use_meme_fallback", True) and has_meme:
-            lines.append("需要反应时可以用 search_memes / send_meme / qq_react。")
+            lines.append("想给反应时可以叫 search_memes / send_meme / qq_react。")
 
         silence_mode = self._str("silence_mode", "conditional")
         if silence_mode != "off":
@@ -216,26 +289,32 @@ class ReplyBudgetPlugin(Star):
                 if direct:
                     if silence_mode == "aggressive":
                         lines.append(
-                            "如果对方是骚扰、无意义或你完全不想接的对话，优先调用 keep_silent。"
+                            "对方要是骚扰、没意义，或者我完全不想接，直接沉默。"
                         )
                     else:
                         lines.append(
-                            "如果对方是在骚扰、无意义或意义不明，可以调用 keep_silent；"
-                            "正常直接提问则优先回复。"
+                            "对方在骚扰、没意义或意思不明就沉默；正常直接提问要回。"
                         )
                 elif silence_mode == "aggressive":
-                    lines.append("没有明确必要就别回复，优先调用 keep_silent。")
+                    lines.append("没有明确必要就别回，直接沉默。")
                 else:
                     lines.append(
-                        "没有表达欲、插不上话或少说更自然时，优先调用 keep_silent。"
+                        "没表达欲、插不上话，或者少说更自然，直接沉默。"
                     )
             else:
                 lines.append(
-                    "没有表达欲或不想接时可以少说，不要为了参与硬找话说。"
+                    "没表达欲或不想接就少说，别为了参与硬找话。"
                 )
 
+        if self._bool("refusal_guard", True):
+            lines.extend(
+                self._refusal_lines(
+                    can_silence=bool(has_keep_silent and silence_mode != "off")
+                )
+            )
+
         lines.append(
-            "不要频繁说“我同意/认同/说得对”；点赞/贴表情已经是很高程度的认可。"
+            "别老说“我同意/认同/说得对”；点赞或贴表情已经是很高的认可了。"
         )
         extra: list[str] = []
         if self._bool("avoid_word_repetition", True):
@@ -243,19 +322,36 @@ class ReplyBudgetPlugin(Star):
         if self._bool("sarcasm_aware", True):
             extra.append("注意反讽，极端夸奖可能在阴阳")
         if self._bool("experience_guard", True):
-            extra.append("没有真实经历别编细节，卖萌或不接比强答自然")
+            extra.append("没真实经历别编细节，卖个萌或不接，比硬答自然")
         if self._bool("knowledge_fallback", True):
             extra.append("讲知识先给结论，用聊天口吻")
         if extra:
             lines.append("；".join(extra) + "。")
         return lines
 
+    def _refusal_lines(self, *, can_silence: bool) -> list[str]:
+        """被纠缠时的中止规则：第二次只给结论，第三次起闭嘴。"""
+        return [
+            "被纠缠时：第二次只给一句结论，不解释、不道歉、不承诺“下次注意”。",
+            (
+                "第三次起直接沉默，不再补收尾句。"
+                if can_silence
+                else "第三次起不再展开，一句收尾。"
+            ),
+            "被我自己的空话（“这就去”“行吧行吧”“嗯嗯”）引着追问时，不辩护、不补充，"
+            "认一句“那句是随口说的”就结束，或者不接。",
+            "辱骂、刷屏、纯挑衅、要求我做明显不该做的事：不辩论、不教育，一句话拒绝或直接沉默。",
+            "不要问对方“为什么一直问我”，不要复述对方原话，不要说“我已经回答过了”。",
+            "对方换了说法但问题是新的，照常回，别拿这条当拒绝的理由。",
+        ]
+
     def _task_lines(self) -> list[str]:
         return [
-            "对方在要完整内容。按需要展开，不要为了短而省略步骤、代码或关键条件。",
-            "先给结论，再按对方要求补充；保持聊天口吻，不要写成客服模板。",
-            "不要输出 Markdown 标记：不要使用 **加粗**、*斜体*、- 分点、# 标题或表格；需要分步骤时用普通短句分行写。",
-            "正常任务不要调用 keep_silent，必须给出内容；只有明显骚扰、无意义或恶意请求才可以沉默。",
+            "对方要的是完整内容。该展开就展开，别为了短把步骤、代码或关键条件省掉。",
+            "先给结论，再按对方要的补；保持聊天口吻，别写成客服模板。",
+            "别用 Markdown：不要 **加粗**、*斜体*、- 分点、# 标题或表格；要分步骤就用普通短句分行写。",
+            "正常任务别调 keep_silent，得把内容给出来；只有明显骚扰、没意义或恶意请求才可以沉默。",
+            "如果是改文件、代码或看板，不要只说“这就去”；先读文件再改，改完再回复，做不了就直说。",
         ]
 
     def _soft_budget_block(
@@ -269,20 +365,43 @@ class ReplyBudgetPlugin(Star):
         tools = self._tool_names(req)
         has_keep_silent = "keep_silent" in tools
         has_meme = bool(tools & MEME_TOOL_NAMES)
+        has_edit_tools = bool(tools & FILE_EDIT_TOOL_NAMES)
+
+        getter = getattr(event, "get_extra", None) if event else None
+        hab_scale = 1.0
+        hab_nudge = ""
+        if callable(getter):
+            try:
+                hab_scale = max(
+                    0.35,
+                    min(1.30, float(getter("_habitat_budget_scale", 1.0) or 1.0)),
+                )
+            except (TypeError, ValueError):
+                hab_scale = 1.0
+            try:
+                hab_nudge = str(getter("_habitat_sleep_silence_nudge", "") or "").strip()
+            except Exception:
+                hab_nudge = ""
 
         if mode == "task":
             lines = self._task_lines()
         elif mode == "direct":
-            target = self._int("direct_target_chars", 20, minimum=5)
-            maximum = max(target, self._int("direct_max_chars", 30, minimum=10))
+            base_target = self._int("direct_target_chars", 20, minimum=5)
+            base_max = max(base_target, self._int("direct_max_chars", 30, minimum=10))
+            target = max(4, round(base_target * hab_scale))
+            maximum = max(target, round(base_max * hab_scale))
             lines = self._chat_lines(
-                target, maximum, has_keep_silent, has_meme, direct=True
+                target, maximum, has_keep_silent, has_meme, direct=True,
+                has_edit_tools=has_edit_tools,
             )
         else:
-            target = self._int("casual_target_chars", 12, minimum=3)
-            maximum = max(target, self._int("casual_max_chars", 20, minimum=5))
+            base_target = self._int("casual_target_chars", 12, minimum=3)
+            base_max = max(base_target, self._int("casual_max_chars", 20, minimum=5))
+            target = max(4, round(base_target * hab_scale))
+            maximum = max(target, round(base_max * hab_scale))
             lines = self._chat_lines(
-                target, maximum, has_keep_silent, has_meme, direct=False
+                target, maximum, has_keep_silent, has_meme, direct=False,
+                has_edit_tools=has_edit_tools,
             )
             try:
                 active = bool(
@@ -292,8 +411,12 @@ class ReplyBudgetPlugin(Star):
                 active = False
             if active:
                 lines.append(
-                    "这轮是主动接话：只补一句最想说的，没必要的细节就省略。"
+                    "这轮是我主动接话：只补一句最想说的，没必要的细节就省。"
                 )
+        if mode != "task" and hab_nudge == "strong" and has_keep_silent:
+            lines.append(
+                "当前生物钟处于深睡/极低欲望阶段，非紧急闲聊优先直接调用 keep_silent 安静休息，不要硬接。"
+            )
 
         self._debug(
             f"注入模式={mode} target={target if mode != 'task' else '-'} "
@@ -311,8 +434,14 @@ class ReplyBudgetPlugin(Star):
         if not self._bool("enable", True) or not self._platform_enabled(event):
             return
         try:
-            current = str(getattr(req, "system_prompt", "") or "")
             block = self._soft_budget_block(event, req)
+            if not block:
+                return
+            # 本地补丁 2026-12-09：优先进用户消息尾部（保护前缀缓存），
+            # 老版本没有 extra_user_content_parts 时才回退到 system_prompt。
+            if _append_extra_instruction(req, block):
+                return
+            current = str(getattr(req, "system_prompt", "") or "")
             if block in current:
                 return
             req.system_prompt = f"{current}\n\n{block}".strip()

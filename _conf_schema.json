@@ -47,7 +47,11 @@
   "silence_mode": {
     "description": "沉默策略",
     "type": "string",
-    "options": ["off", "conditional", "aggressive"],
+    "options": [
+      "off",
+      "conditional",
+      "aggressive"
+    ],
     "hint": "conditional=合适时优先沉默；aggressive=没有明确必要就沉默；off=不提示沉默。仅对群聊闲谈生效",
     "default": "conditional"
   },
@@ -125,5 +129,11 @@
     "description": "输出模式判断日志",
     "type": "bool",
     "default": false
+  },
+  "refusal_guard": {
+    "description": "被纠缠时的中止规则",
+    "type": "bool",
+    "default": true,
+    "hint": "第二次只给一句结论，第三次起沉默；不含任务模式"
   }
 }
