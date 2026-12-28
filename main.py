@@ -260,6 +260,7 @@ class ReplyBudgetPlugin(Star):
         *,
         direct: bool,
         has_edit_tools: bool = False,
+        planner_approved: bool = False,
     ) -> list[str]:
         if direct:
             intro = (
@@ -291,7 +292,7 @@ class ReplyBudgetPlugin(Star):
         if self._bool("use_meme_fallback", True) and has_meme:
             lines.append("想给反应时可以叫 search_memes / send_meme / qq_react。")
 
-        silence_mode = self._str("silence_mode", "conditional")
+        silence_mode = "off" if planner_approved else self._str("silence_mode", "conditional")
         if silence_mode != "off":
             if has_keep_silent:
                 if direct:
@@ -314,7 +315,7 @@ class ReplyBudgetPlugin(Star):
                     "没表达欲或不想接就少说，别为了参与硬找话。"
                 )
 
-        if self._bool("refusal_guard", True):
+        if self._bool("refusal_guard", True) and not planner_approved:
             lines.extend(
                 self._refusal_lines(
                     can_silence=bool(has_keep_silent and silence_mode != "off")
@@ -386,6 +387,13 @@ class ReplyBudgetPlugin(Star):
         has_edit_tools = bool(tools & FILE_EDIT_TOOL_NAMES)
 
         getter = getattr(event, "get_extra", None) if event else None
+        planner_approved = False
+        if callable(getter):
+            try:
+                turn_mode = str(getter("reply_turn_mode", "") or "")
+                planner_approved = turn_mode in ("proactive_allowed", "followup_allowed")
+            except Exception:
+                planner_approved = False
         hab_scale = 1.0
         hab_nudge = ""
         if callable(getter):
@@ -406,20 +414,27 @@ class ReplyBudgetPlugin(Star):
         elif mode == "direct":
             base_target = self._int("direct_target_chars", 20, minimum=5)
             base_max = max(base_target, self._int("direct_max_chars", 30, minimum=10))
+            if planner_approved:
+                base_target = max(base_target, 18)
+                base_max = max(base_max, 40)
             target = max(4, round(base_target * hab_scale))
             maximum = max(target, round(base_max * hab_scale))
             lines = self._chat_lines(
                 target, maximum, has_keep_silent, has_meme, direct=True,
-                has_edit_tools=has_edit_tools,
+                has_edit_tools=has_edit_tools, planner_approved=planner_approved,
             )
         else:
             base_target = self._int("casual_target_chars", 12, minimum=3)
             base_max = max(base_target, self._int("casual_max_chars", 20, minimum=5))
+            if planner_approved:
+                base_target = max(base_target, 16)
+                base_max = max(base_max, 38)
             target = max(4, round(base_target * hab_scale))
             maximum = max(target, round(base_max * hab_scale))
             lines = self._chat_lines(
                 target, maximum, has_keep_silent, has_meme, direct=False,
                 has_edit_tools=has_edit_tools,
+                planner_approved=planner_approved,
             )
             try:
                 active = bool(

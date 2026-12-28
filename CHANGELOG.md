@@ -1,3 +1,9 @@
+## 0.6.10 (2026-12-28) — 只保留篇幅与风格职责，接入统一回复契约
+
+- 读取 `reply_turn_mode`（`proactive_allowed` / `followup_allowed` 表示上游 Planner 已决定本轮参与发言）：在这些轮次中 `<reply_budget>` **不再注入任何「没兴致就静默 / keep_silent」的劝退文案**，只保留篇幅长短与口语风格建议，避免和 Planner 抢着判沉默。
+- 门控放行轮次的字数区间从僵硬的 10~18 字放宽到自然的 16~38 字（保留 `_habitat_budget_scale` 心情倍率调节），仍建议简短口语、不写成小作文。
+- 未被门控接管的普通对话（`direct` 或未启用门控）行为完全不变。
+
 ## 0.6.4
 
 - 修复任务模式误判：排除系统唤醒事件（AgentWakeupEvent / cron / background_task）以及 attention_gate 的「群聊续聊」模板被误判为 task 的情况，并先剥离尖括号标签再匹配关键词（实测此前全天 19 次 task 注入中有 18 次为系统模板误触）；
