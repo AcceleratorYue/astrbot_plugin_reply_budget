@@ -124,5 +124,32 @@
     "type": "bool",
     "default": true,
     "hint": "第二次只给一句结论，第三次起沉默；不含任务模式"
+  },
+  "homophone_notes_enabled": {
+    "description": "谐音/形近字消歧小纸条",
+    "type": "bool",
+    "hint": "当目标消息命中带歧义的谐音词或符号（如㊗️、神金、讲介使）时，附带内部消歧提示；不进历史记录",
+    "default": true
+  },
+  "homophone_max_hints": {
+    "description": "单轮谐音消歧提示最多条数",
+    "type": "int",
+    "default": 3,
+    "hint": "避免一句话里塞太多候选提示造成干扰"
+  },
+  "homophone_extra_rules": {
+    "description": "自定义谐音消歧规则",
+    "type": "list",
+    "items": {
+      "type": "string"
+    },
+    "default": [],
+    "hint": "格式：触发词1|触发词2=>消歧提示内容（仅提示可能方向，不写回复模板）"
+  },
+  "image_humor_note_enabled": {
+    "description": "发图轮通用看图梗提醒",
+    "type": "bool",
+    "default": true,
+    "hint": "对方直接发图或引用图给Bot时，提醒先看角色举牌/中央主字再理解，不调用OCR或视觉API"
   }
 }

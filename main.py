@@ -21,6 +21,10 @@ from astrbot.api import logger
 from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.message_components import At, Reply
 from astrbot.api.star import Context, Star
+try:
+    from .homophone_notes import build_homophone_note, build_image_humor_note
+except ImportError:  # pragma: no cover - direct script execution
+    from homophone_notes import build_homophone_note, build_image_humor_note
 
 try:  # 本地补丁 2026-12-09：把每轮变化的指令挂到本轮用户消息尾部，保护提示词前缀缓存
     from astrbot.core.agent.message import TextPart
@@ -61,7 +65,7 @@ def _append_extra_instruction(req: Any, text: str) -> bool:
         logger.warning("[ReplyBudget] 追加到用户消息失败，回退 system_prompt", exc_info=True)
         return False
 
-VERSION = "0.6.4"
+VERSION = "0.6.9"
 LOG = "[ReplyBudget]"
 
 DEFAULT_TASK_KEYWORDS = [
@@ -324,7 +328,7 @@ class ReplyBudgetPlugin(Star):
         if self._bool("avoid_word_repetition", True):
             extra.append("一句话里尽量别重复同一个词")
         if self._bool("sarcasm_aware", True):
-            extra.append("注意反讽，极端夸奖可能在阴阳")
+            extra.append("反话看上下文，别只信字面：夸奖若跟眼前发生的事明显对不上、又带起哄阴阳的口气，才可能在说反话；别人正常夸你、随口客气时别多心。听懂弦外之音后自然接，别把话里的弯子摊开解释")
         if self._bool("experience_guard", True):
             extra.append("没真实经历别编细节，卖个萌或不接，比硬答自然")
         if self._bool("knowledge_fallback", True):
@@ -453,6 +457,22 @@ class ReplyBudgetPlugin(Star):
                 return
             # 本地补丁 2026-12-09：优先进用户消息尾部（保护前缀缓存），
             # 老版本没有 extra_user_content_parts 时才回退到 system_prompt。
+            if self._bool("homophone_notes_enabled", True):
+                try:
+                    note = build_homophone_note(
+                        event,
+                        req,
+                        max_hints=self._int("homophone_max_hints", 3, minimum=1),
+                        extra_rules=self._list("homophone_extra_rules", []),
+                    )
+                    if note:
+                        _append_extra_instruction(req, note)
+                    elif self._bool("image_humor_note_enabled", True):
+                        img_note = build_image_humor_note(event)
+                        if img_note:
+                            _append_extra_instruction(req, img_note)
+                except Exception:
+                    logger.warning(f"{LOG} 谐音消歧提示注入异常", exc_info=True)
             if _append_extra_instruction(req, block):
                 return
             current = str(getattr(req, "system_prompt", "") or "")
