@@ -61,7 +61,7 @@ def _append_extra_instruction(req: Any, text: str) -> bool:
         logger.warning("[ReplyBudget] 追加到用户消息失败，回退 system_prompt", exc_info=True)
         return False
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 LOG = "[ReplyBudget]"
 
 DEFAULT_TASK_KEYWORDS = [
@@ -186,18 +186,33 @@ class ReplyBudgetPlugin(Star):
                 continue
         return False
 
-    def _is_task(self, user_text: str) -> bool:
+    def _is_task(self, user_text: str, event: Any | None = None) -> bool:
         text = str(user_text or "")
-        lowered = text.casefold()
+        # Exclude system/cron/autonomous wakeups and synthetic follow-up prompt templates from task detection:
+        # those prompts contain instructions ("工作区文件/Python工具", group chat quotes with "代码") that are not user work orders.
+        if event is not None:
+            if getattr(event, "event_kind", "") == "agent_wakeup":
+                return False
+            if str(getattr(event, "source", "") or "") in {"cron", "background_task"}:
+                return False
+        stripped = text.lstrip()
+        if stripped.startswith("【群聊续聊") or "群友在接你刚才的话" in stripped[:120]:
+            return False
+        if stripped.startswith("[内生自主生活回合"):
+            return False
+        # Strip tag wrappers like <system_reminder>...</system_reminder> or <reply_budget> before matching keywords
+        text_clean = re.sub(r"<([a-zA-Z_][\w-]*)[^>\n]*>.*?</\1>", " ", text, flags=re.S)
+        text_clean = re.sub(r"</?[a-zA-Z_][^>\n]{0,50}>", " ", text_clean)
+        lowered = text_clean.casefold()
         if any(
             keyword.casefold() in lowered
             for keyword in self._list("task_keywords", DEFAULT_TASK_KEYWORDS)
         ):
             return True
-        return bool(TASK_INTENT_RE.search(text))
+        return bool(TASK_INTENT_RE.search(text_clean))
 
     def _mode(self, event: AstrMessageEvent, user_text: str) -> str:
-        if self._is_task(user_text):
+        if self._is_task(user_text, event=event):
             return "task"
         if self._is_direct(event):
             return "direct"
@@ -278,14 +293,14 @@ class ReplyBudgetPlugin(Star):
                 if direct:
                     if silence_mode == "aggressive":
                         lines.append(
-                            "对方要是骚扰、没意义，或者我完全不想接，直接沉默。"
+                            "对方要是骚扰、无理纠缠或我完全不想接，可以直接沉默，不必硬回。"
                         )
                     else:
                         lines.append(
                             "对方在骚扰、没意义或你不想接时可以沉默或婉拒；普通的友善提问再正常回应。"
                         )
                 elif silence_mode == "aggressive":
-                    lines.append("没有明确必要就别回，直接沉默。")
+                    lines.append("群聊闲聊不必每句都接，没兴致或不想接就放心静默，不用解释。")
                 else:
                     lines.append(
                         "没表达欲、插不上话，或者少说更自然，直接沉默。"
