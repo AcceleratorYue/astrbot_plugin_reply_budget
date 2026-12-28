@@ -61,28 +61,17 @@ def _append_extra_instruction(req: Any, text: str) -> bool:
         logger.warning("[ReplyBudget] 追加到用户消息失败，回退 system_prompt", exc_info=True)
         return False
 
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 LOG = "[ReplyBudget]"
 
 DEFAULT_TASK_KEYWORDS = [
-    "详细",
-    "完整",
-    "展开",
-    "解释",
-    "教程",
-    "步骤",
+    "完整步骤",
+    "详细教程",
     "代码",
-    "排查",
-    "分析",
-    "对比",
-    "为什么",
-    "怎么实现",
+    "脚本",
     "帮我写",
-    "查一下",
-    "列出",
-    "方案",
-    "原理",
-    "表格",
+    "完整方案",
+    "长文",
 ]
 
 # 这些工具只用于判断“当前模型是否真的能调用”，不会凭空注册。
@@ -293,7 +282,7 @@ class ReplyBudgetPlugin(Star):
                         )
                     else:
                         lines.append(
-                            "对方在骚扰、没意义或意思不明就沉默；正常直接提问要回。"
+                            "对方在骚扰、没意义或你不想接时可以沉默或婉拒；普通的友善提问再正常回应。"
                         )
                 elif silence_mode == "aggressive":
                     lines.append("没有明确必要就别回，直接沉默。")
@@ -340,19 +329,29 @@ class ReplyBudgetPlugin(Star):
             ),
             "被我自己的空话（“这就去”“行吧行吧”“嗯嗯”）引着追问时，不辩护、不补充，"
             "认一句“那句是随口说的”就结束，或者不接。",
-            "辱骂、刷屏、纯挑衅、要求我做明显不该做的事：不辩论、不教育，一句话拒绝或直接沉默。",
+            "辱骂、刷屏、纯挑衅：不长篇辩论说教，要么冷脸一句刺回去噎死对方，要么直接沉默。",
             "不要问对方“为什么一直问我”，不要复述对方原话，不要说“我已经回答过了”。",
             "对方换了说法但问题是新的，照常回，别拿这条当拒绝的理由。",
         ]
 
-    def _task_lines(self) -> list[str]:
-        return [
-            "对方要的是完整内容。该展开就展开，别为了短把步骤、代码或关键条件省掉。",
-            "先给结论，再按对方要的补；保持聊天口吻，别写成客服模板。",
+    def _task_lines(
+        self,
+        *,
+        has_keep_silent: bool = True,
+        silence_mode: str = "conditional",
+    ) -> list[str]:
+        lines = [
+            "任务若真接下来了就认真做，别为了短省掉必要的步骤、代码或关键条件。",
+            "先给结论，再按需要补充；保持聊天口吻，别写成客服模板。",
             "别用 Markdown：不要 **加粗**、*斜体*、- 分点、# 标题或表格；要分步骤就用普通短句分行写。",
-            "正常任务别调 keep_silent，得把内容给出来；只有明显骚扰、没意义或恶意请求才可以沉默。",
-            "如果是改文件、代码或看板，不要只说“这就去”；先读文件再改，改完再回复，做不了就直说。",
+            "接不接先看是谁开口、什么态度：主人或我真愿意帮的人我全力帮；不熟的人随口使唤、态度差或硬派的差事，我可以直接拒绝，不必交差。",
+            "如果是改文件、代码或看板且我决定要做，不要只口头答应；能做就当场做，做不了就直说卡在哪。",
+            "拒绝别人的非分要求或无理支使时，一句干脆自然的话即可，不用找一堆理由，也不用道歉。",
         ]
+        if has_keep_silent and silence_mode != "off":
+            lines.append(self._refusal_lines(can_silence=True)[1])
+        return lines
+
 
     def _soft_budget_block(
         self, event: AstrMessageEvent | None = None, req: Any = None
@@ -384,7 +383,7 @@ class ReplyBudgetPlugin(Star):
                 hab_nudge = ""
 
         if mode == "task":
-            lines = self._task_lines()
+            lines = self._task_lines(has_keep_silent="keep_silent" in tools, silence_mode=self._str("silence_mode", "conditional"))
         elif mode == "direct":
             base_target = self._int("direct_target_chars", 20, minimum=5)
             base_max = max(base_target, self._int("direct_max_chars", 30, minimum=10))
